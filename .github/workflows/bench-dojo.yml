@@ -123,6 +123,14 @@ jobs:
             needs_python: true
 
     steps:
+      - name: Raise task limits (simulates CLO-6335 fix)
+        run: |
+          sudo mkdir -p /etc/systemd/system.conf.d
+          printf '[Manager]\nDefaultTasksMax=infinity\n' | sudo tee /etc/systemd/system.conf.d/90-luxor-tasksmax.conf >/dev/null
+          sudo sysctl -q -w kernel.threads-max=262144
+          sudo systemctl daemon-reexec
+          echo "threads-max=$(cat /proc/sys/kernel/threads-max) DefaultTasksMax=$(systemctl show --property=DefaultTasksMax --value)"
+          echo "new scope pids.max=$(sudo systemd-run --scope --quiet -- sh -c 'cat /sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/pids.max')"
       - name: Check relevance
         id: should-run
         run: echo "skip=false" >> $GITHUB_OUTPUT
