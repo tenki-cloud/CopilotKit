@@ -22,7 +22,7 @@ on:
         description: "Cache .nx/cache via Luxor Actions Cache (apples-to-apples with Depot Nx remote cache)"
         required: true
         type: boolean
-        default: true
+        default: false
 
 env:
   NX_VERBOSE_LOGGING: true
@@ -66,6 +66,32 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+
+      - name: Expose Actions cache runtime
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            for (const name of ["ACTIONS_RUNTIME_TOKEN", "ACTIONS_CACHE_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_SERVICE_V2"]) {
+              if (process.env[name]) core.exportVariable(name, process.env[name]);
+            }
+
+      - name: Start Nx remote cache
+        env:
+          NXRC_SRC: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/.github/nx-remote-cache/server.js
+        run: |
+          mkdir -p "$RUNNER_TEMP/nxrc"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nxrc/server.js" "$NXRC_SRC"
+          nohup node "$RUNNER_TEMP/nxrc/server.js" > "$RUNNER_TEMP/nxrc/server.log" 2>&1 < /dev/null &
+          for _ in $(seq 1 50); do
+            curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:37371/_nxrc/health 2>/dev/null && break
+            sleep 0.2
+          done
+          curl -fsS --max-time 10 http://127.0.0.1:37371/_nxrc/health
+          echo
+          {
+            echo "NX_SELF_HOSTED_REMOTE_CACHE_SERVER=http://127.0.0.1:37371"
+            echo "NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=nxrc-local"
+          } >> "$GITHUB_ENV"
 
       - name: Install pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -168,3 +194,11 @@ jobs:
           cpu_model=$(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo | tr -d '"')
           printf 'LUXOR_BENCH_META={"suite":"examples","job":"%s","runner":"%s","target_sha":"%s","run_label":"%s","cpus":%s,"cpu_model":"%s"}\n' \
             "$EXAMPLE_NAME" "$INPUT_RUNNER" "$INPUT_TARGET_SHA" "$INPUT_RUN_LABEL" "$(nproc)" "$cpu_model"
+
+      - name: Drain Nx remote cache
+        if: always()
+        run: |
+          echo "NXRC_SUMMARY=$(curl -fsS --max-time 300 'http://127.0.0.1:37371/_nxrc/drain?timeout=240' || echo '{"error":"drain request failed"}')"
+          echo "::group::Nx remote cache server log"
+          cat "$RUNNER_TEMP/nxrc/server.log" 2>/dev/null || true
+          echo "::endgroup::"
